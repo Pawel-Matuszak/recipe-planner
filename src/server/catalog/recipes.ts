@@ -1,10 +1,10 @@
 // Global recipes, edited by admins.
 import type { Action } from "../../actions";
 import type { Difficulty } from "../../generated/prisma/enums";
-import { parseIngList, parseSteps } from "../../model";
+import { norm, parseIngList, parseSteps } from "../../model";
 import type { Tx } from "../db";
 import { DomainError } from "../errors";
-import { ensureIngredient } from "./ingredients";
+import { ensureIngredients } from "./ingredients";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -68,13 +68,12 @@ export async function editRecipe(tx: Tx, recipeId: number, e: RecipeEdit): Promi
     await tx.recipeStep.createMany({ data: parseSteps(e.steps).map((s, position) => ({ recipeId, position, text: s.text, section: s.sec ?? null })) });
   }
   if (e.ing !== undefined) {
-    const rows = [];
-    for (const [position, i] of parseIngList(e.ing).entries()) {
-      rows.push({
-        recipeId, position, ingredientId: await ensureIngredient(tx, i.name), qtyText: i.qty?.raw || null,
-        section: i.sec ?? null, note: i.note ?? null,
-      });
-    }
+    const items = parseIngList(e.ing);
+    const ids = await ensureIngredients(tx, items.map(i => i.name));
+    const rows = items.map((i, position) => ({
+      recipeId, position, ingredientId: ids.get(norm(i.name))!, qtyText: i.qty?.raw || null,
+      section: i.sec ?? null, note: i.note ?? null,
+    }));
     await tx.recipeIngredient.deleteMany({ where: { recipeId } });
     await tx.recipeIngredient.createMany({ data: rows });
   }

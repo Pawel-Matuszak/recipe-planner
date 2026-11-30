@@ -29,7 +29,36 @@ export async function ensureIngredient(tx: Tx, name: string, dzial = OTHER): Pro
   return created.id;
 }
 
-export const findIngredient = (tx: Tx, name: string) => tx.ingredient.findUnique({ where: { nameNorm: norm(name) } });
+/**
+ * `ensureIngredient` for a whole list, in a fixed number of queries (a recipe save runs inside one transaction,
+ * and a round trip per product made long recipes outlast its timeout). New products go to "Inne".
+ * Returns each name's id, keyed by `norm(name)`.
+ */
+export async function ensureIngredients(tx: Tx, names: string[]): Promise<Map<string, number>> {
+  const wanted = new Map<string, string>(); // nameNorm → name as first written
+  for (const name of names) {
+    const nameNorm = norm(name);
+    if (!nameNorm) throw new DomainError("invalid", "Podaj nazwę składnika.");
+    if (!wanted.has(nameNorm)) wanted.set(nameNorm, name.trim());
+  }
+  const ids = new Map<string, number>();
+  const lookup = async (nameNorms: string[]) => {
+    for (const r of await tx.ingredient.findMany({ where: { nameNorm: { in: nameNorms } }, select: { id: true, nameNorm: true } })) ids.set(r.nameNorm, r.id);
+  };
+  await lookup([...wanted.keys()]);
+  const missing = [...wanted].filter(([n]) => !ids.has(n));
+  if (missing.length) {
+    const departmentIdOther = await departmentId(tx, OTHER);
+    await tx.ingredient.createMany({
+      data: missing.map(([nameNorm, name]) => ({ name, nameNorm, departmentId: departmentIdOther })),
+      skipDuplicates: true, // added meanwhile by someone else
+    });
+    await lookup(missing.map(([n]) => n));
+  }
+  return ids;
+}
+
+export const findIngredient =(tx: Tx, name: string) => tx.ingredient.findUnique({ where: { nameNorm: norm(name) } });
 
 /** Deletes a product from the catalog (and every pantry). Refused while a recipe still uses it. */
 export async function deleteIngredient(tx: Tx, name: string): Promise<void> {
